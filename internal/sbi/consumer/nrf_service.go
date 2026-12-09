@@ -111,6 +111,11 @@ func (ns *NrfService) processRegisterResponse(
 		}
 	}
 	if applyOAuth2 {
+		if oauth2 {
+			if err := openapi.ValidateOAuthTLS(string(nssfCtx.UriScheme), nssfCtx.NrfUri); err != nil {
+				return err
+			}
+		}
 		return nssfCtx.SetOAuth2Required(oauth2)
 	} else if oauth2 != nssfCtx.OAuth2Required {
 		logger.ConsumerLog.Warnf("NRF OAuth2 setting changed to %v, restart NSSF to apply it", oauth2)
