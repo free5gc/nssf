@@ -13,6 +13,7 @@ import (
 	"github.com/free5gc/nssf/internal/util"
 	"github.com/free5gc/nssf/pkg/factory"
 	"github.com/free5gc/openapi/models"
+	"github.com/free5gc/openapi/testutil"
 )
 
 type testCallerContext struct{}
@@ -42,6 +43,8 @@ func (testCallerContext) VerifiedCallerNFID(
 }
 
 func TestNSSAIRouteOwnerAuthorization(t *testing.T) {
+	fixture := testutil.NewTLS(t)
+	fixture.Configure(t, "https://nrf.example")
 	gin.SetMode(gin.TestMode)
 
 	const (
@@ -87,6 +90,7 @@ func TestNSSAIRouteOwnerAuthorization(t *testing.T) {
 				"/nssai-availability/"+target,
 			nil,
 		)
+		req.TLS = fixture.ConnectionState()
 		req.Header.Set("Authorization", "Bearer test-amf-a")
 		router.ServeHTTP(w, req)
 		return w.Code

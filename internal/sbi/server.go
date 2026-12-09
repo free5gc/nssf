@@ -14,6 +14,7 @@ import (
 	"github.com/free5gc/nssf/internal/util"
 	"github.com/free5gc/nssf/pkg/app"
 	"github.com/free5gc/nssf/pkg/factory"
+	"github.com/free5gc/openapi"
 	"github.com/free5gc/openapi/models"
 	"github.com/free5gc/util/httpwrapper"
 	logger_util "github.com/free5gc/util/logger"
@@ -95,7 +96,12 @@ func bindRouter(nssf app.NssfApp, router *gin.Engine, tlsKeyLogPath string) (*ht
 	sbiConfig := nssf.Config().Configuration.Sbi
 	bindAddr := fmt.Sprintf("%s:%d", sbiConfig.BindingIPv4, sbiConfig.Port)
 
-	return httpwrapper.NewHttp2Server(bindAddr, tlsKeyLogPath, router, nssf.Config().GetIdleTimeout())
+	server, err := httpwrapper.NewHttp2Server(bindAddr, tlsKeyLogPath, router, nssf.Config().GetIdleTimeout())
+	if err != nil {
+		return nil, err
+	}
+	openapi.ConfigureOAuthServerTLS(server)
+	return server, nil
 }
 
 func newRouter(s *Server) *gin.Engine {

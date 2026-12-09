@@ -12,6 +12,7 @@ import (
 
 	"github.com/free5gc/nssf/internal/util"
 	"github.com/free5gc/openapi/models"
+	"github.com/free5gc/openapi/testutil"
 )
 
 const (
@@ -49,6 +50,8 @@ func (m *mockNSSFContext) VerifiedCallerNFID(
 }
 
 func TestRouterAuthorizationCheck_Check(t *testing.T) {
+	fixture := testutil.NewTLS(t)
+	fixture.Configure(t, "https://nrf.example")
 	// Mock gin.Context
 	w := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(w)
@@ -104,6 +107,7 @@ func TestRouterAuthorizationCheck_Check(t *testing.T) {
 			var testService models.Nrf_NFMgmt_ServiceName = "testService"
 
 			rac := util.NewRouterAuthorizationCheck(testService)
+			c.Request.TLS = fixture.ConnectionState()
 			rac.Check(c, newMockNSSFContext())
 			if w.Code != tt.want.statusCode {
 				t.Errorf("StatusCode should be %d, but got %d", tt.want.statusCode, w.Code)
@@ -113,6 +117,8 @@ func TestRouterAuthorizationCheck_Check(t *testing.T) {
 }
 
 func TestNSSAIAvailabilityMiddlewareVerifiedCaller(t *testing.T) {
+	fixture := testutil.NewTLS(t)
+	fixture.Configure(t, "https://nrf.example")
 	gin.SetMode(gin.TestMode)
 
 	w := httptest.NewRecorder()
@@ -130,6 +136,7 @@ func TestNSSAIAvailabilityMiddlewareVerifiedCaller(t *testing.T) {
 		models.Nrf_NFMgmt_ServiceName_NNSSF_NSSAIAVAILABILITY,
 	)
 
+	c.Request.TLS = fixture.ConnectionState()
 	rac.Check(c, newMockNSSFContext())
 
 	if c.IsAborted() {
@@ -207,6 +214,8 @@ func TestNSSAIAvailabilityOAuth2Disabled(t *testing.T) {
 }
 
 func TestNSSAIAvailabilityUnauthorizedProblemDetails(t *testing.T) {
+	fixture := testutil.NewTLS(t)
+	fixture.Configure(t, "https://nrf.example")
 	gin.SetMode(gin.TestMode)
 
 	w := httptest.NewRecorder()
@@ -225,6 +234,7 @@ func TestNSSAIAvailabilityUnauthorizedProblemDetails(t *testing.T) {
 		models.Nrf_NFMgmt_ServiceName_NNSSF_NSSAIAVAILABILITY,
 	)
 
+	c.Request.TLS = fixture.ConnectionState()
 	rac.Check(c, newMockNSSFContext())
 
 	if w.Code != http.StatusUnauthorized {
@@ -256,5 +266,17 @@ func TestNSSAIAvailabilityUnauthorizedProblemDetails(t *testing.T) {
 
 	if !c.IsAborted() {
 		t.Error("unauthorized request was not aborted")
+	}
+}
+
+func TestOAuthRejectsMissingTLS(t *testing.T) {
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	c.Request = httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil)
+	c.Request.Header.Set("Authorization", Valid)
+	rac := util.NewRouterAuthorizationCheck(models.Nrf_NFMgmt_ServiceName("testService"))
+	rac.Check(c, newMockNSSFContext())
+	if w.Code != http.StatusUnauthorized {
+		t.Fatalf("request without TLS reached protected route: %d", w.Code)
 	}
 }
