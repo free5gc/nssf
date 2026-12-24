@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"path/filepath"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -14,6 +15,7 @@ import (
 	nssf_context "github.com/free5gc/nssf/internal/context"
 	"github.com/free5gc/openapi"
 	"github.com/free5gc/openapi/oauth"
+	"github.com/free5gc/openapi/testutil"
 	"github.com/free5gc/util/nfheartbeat"
 )
 
@@ -316,6 +318,15 @@ func TestSendRegisterNFInstance(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			consumer := newNrfTestConsumer(t)
+			nrfURI := testNrfUri
+			if tt.applyOAuth2 && tt.wantOAuth2 {
+				nrfURI = strings.Replace(testNrfUri, "http:", "https:", 1)
+				consumer.Context().NrfUri = nrfURI
+				consumer.Context().UriScheme = "https"
+				consumer = newTestConsumer(t, consumer.Context())
+				testutil.NewTLS(t).Configure(t, nrfURI)
+				openapi.InterceptInnerHttp2Client(t, true)
+			}
 			if tt.applyOAuth2 && tt.wantOAuth2 {
 				const nrfInstanceID = "9f679b45-2cf0-4d5e-9a73-630baaf86142"
 				certPath := filepath.Join(t.TempDir(), "nrf.pem")
@@ -331,7 +342,7 @@ func TestSendRegisterNFInstance(t *testing.T) {
 				}
 				consumer.Context().NrfCertPem = certPath
 			}
-			gock.New(testNrfUri).
+			gock.New(nrfURI).
 				Put(testNfIdPath).
 				Reply(tt.status).
 				JSON(tt.body)

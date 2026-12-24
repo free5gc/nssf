@@ -7,6 +7,7 @@ import (
 
 	nssf_context "github.com/free5gc/nssf/internal/context"
 	"github.com/free5gc/nssf/internal/logger"
+	"github.com/free5gc/openapi"
 	"github.com/free5gc/openapi/models"
 )
 
@@ -24,6 +25,15 @@ func (rac *RouterAuthorizationCheck) Check(
 	c *gin.Context,
 	nssfContext nssf_context.NFContext,
 ) {
+	if nssfContext.IsOAuth2Required() {
+		if err := openapi.VerifyOAuthClientCertificate(c.Request.TLS); err != nil {
+			GinProblemJson(c, &models.ProblemDetails{
+				Status: http.StatusUnauthorized, Detail: "TLS client authentication required",
+			})
+			c.Abort()
+			return
+		}
+	}
 	token := c.Request.Header.Get("Authorization")
 
 	// Step 1: Validate the existing OAuth2 authorization.
