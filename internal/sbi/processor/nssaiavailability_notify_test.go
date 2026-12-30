@@ -133,6 +133,11 @@ func setupNotifyConfig(t *testing.T) {
 	t.Helper()
 	old := factory.NssfConfig
 	factory.NssfConfig = &factory.Config{Configuration: &factory.Configuration{}}
+	for _, tac := range []string{"000001", "000002", "000003"} {
+		tai := notifyTestTai(tac)
+		factory.NssfConfig.Configuration.TaList = append(factory.NssfConfig.Configuration.TaList,
+			factory.TaConfig{Tai: &tai})
+	}
 	t.Cleanup(func() { factory.NssfConfig = old })
 }
 
@@ -312,4 +317,74 @@ func TestNotificationDeliveryIsBounded(t *testing.T) {
 	}
 	time.Sleep(300 * time.Millisecond)
 	require.LessOrEqual(t, len(started), maxNotifyInFlight)
+}
+
+func TestUnconfiguredTaiDoesNotNotify(t *testing.T) {
+	setupNotifyConfig(t)
+	other, otherURL := newNotifyReceiver(t)
+	tai := notifyTestTai("0000aa") // not in TaList
+	factory.NssfConfig.Subscriptions = []factory.Subscription{{
+		SubscriptionId: "1", OwnerNfId: "amf-b",
+		SubscriptionData: &models.Nssf_NSSAIAvail_NssfEventSubscriptionCreateData{
+			NfNssaiAvailabilityUri: otherURL, TaiList: []models.Tai{tai},
+		},
+	}}
+	(&Processor{}).notifyAvailabilityChange("amf-a", nil,
+		[]models.Nssf_NSSAIAvail_SupportedNssaiAvailabilityData{notifyTestSupported("0000aa", 1)})
+	time.Sleep(300 * time.Millisecond)
+	require.Equal(t, 0, other.count())
+}
+
+func TestRejectUnsafeAddress(t *testing.T) {
+	for addr, wantErr := range map[string]bool{
+		"127.0.0.1:80":       false,
+		"10.1.2.3:80":        false,
+		"[::1]:80":           false,
+		"169.254.169.254:80": true,
+		"[fe80::1]:80":       true,
+		"0.0.0.0:80":         true,
+		"224.0.0.1:80":       true,
+		"not-an-address":     true,
+	} {
+		err := rejectUnsafeAddress("tcp", addr, nil)
+		if (err != nil) != wantErr {
+			t.Errorf("%s: wantErr=%v, got %v", addr, wantErr, err)
+		}
+	}
+}
+
+func TestPerHostDeliveryCap(t *testing.T) {
+	for i := 0; i < maxNotifyPerHost; i++ {
+		if !reserveHost("h:1") {
+			t.Fatal("reservation below the cap must succeed")
+		}
+	}
+	if reserveHost("h:1") {
+		t.Fatal("a delivery beyond the per-host cap must be refused")
+	}
+	if !reserveHost("other:1") {
+		t.Fatal("another host must not be affected")
+	}
+	releaseHost("other:1")
+	for i := 0; i < maxNotifyPerHost; i++ {
+		releaseHost("h:1")
+	}
+}
+
+func TestSubscriptionCreateRejectsBadCallbackURI(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	setupNotifyConfig(t)
+	for _, uri := range []string{"", "ftp://amf.example/cb", "http:///cb", "/relative"} {
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		(&Processor{}).NssaiAvailabilitySubscriptionCreate(c, models.Nssf_NSSAIAvail_NssfEventSubscriptionCreateData{
+			NfNssaiAvailabilityUri: uri, TaiList: []models.Tai{notifyTestTai("000001")},
+		}, "amf-a")
+		if w.Code != http.StatusBadRequest {
+			t.Errorf("%q: want 400, got %d", uri, w.Code)
+		}
+	}
+	if len(factory.NssfConfig.Subscriptions) != 0 {
+		t.Errorf("no subscription may be stored for a bad URI")
+	}
 }

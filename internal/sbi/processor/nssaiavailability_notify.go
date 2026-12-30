@@ -4,9 +4,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
+	"net"
 	"net/http"
 	"net/url"
 	"reflect"
+	"sync"
+	"syscall"
 	"time"
 
 	"github.com/free5gc/nssf/internal/logger"
@@ -16,19 +20,76 @@ import (
 )
 
 const (
-	notifyTimeout     = 5 * time.Second
-	maxNotifyInFlight = 32
+	notifyTimeout       = 5 * time.Second
+	maxNotifyInFlight   = 32
+	maxNotifyPerHost    = 4
+	maxNotifyHostsTable = 1024
 )
 
 var (
-	notifySlots  = make(chan struct{}, maxNotifyInFlight)
+	notifySlots = make(chan struct{}, maxNotifyInFlight)
+	hostGate    = struct {
+		sync.Mutex
+		inFlight map[string]int
+	}{inFlight: map[string]int{}}
+
 	notifyClient = &http.Client{
 		Timeout: notifyTimeout,
+		Transport: &http.Transport{
+			// Callback targets are subscriber-chosen: never go through an environment proxy.
+			Proxy:               nil,
+			DialContext:         (&net.Dialer{Timeout: notifyTimeout, Control: rejectUnsafeAddress}).DialContext,
+			TLSHandshakeTimeout: notifyTimeout,
+			DisableKeepAlives:   true,
+		},
 		CheckRedirect: func(*http.Request, []*http.Request) error {
 			return http.ErrUseLastResponse
 		},
 	}
 )
+
+// rejectUnsafeAddress runs on the resolved address of every connection, so it also covers DNS
+// rebinding. Loopback and private ranges stay allowed because NFs commonly use them; link-local
+// (which includes cloud metadata endpoints), unspecified and multicast addresses are refused.
+func rejectUnsafeAddress(_, address string, _ syscall.RawConn) error {
+	host, _, err := net.SplitHostPort(address)
+	if err != nil {
+		return err
+	}
+	ip := net.ParseIP(host)
+	if ip == nil || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified() || ip.IsMulticast() {
+		return fmt.Errorf("notification address %q is not allowed", host)
+	}
+	return nil
+}
+
+func reserveHost(host string) bool {
+	hostGate.Lock()
+	defer hostGate.Unlock()
+	if hostGate.inFlight[host] >= maxNotifyPerHost ||
+		(hostGate.inFlight[host] == 0 && len(hostGate.inFlight) >= maxNotifyHostsTable) {
+		return false
+	}
+	hostGate.inFlight[host]++
+	return true
+}
+
+func releaseHost(host string) {
+	hostGate.Lock()
+	defer hostGate.Unlock()
+	if hostGate.inFlight[host]--; hostGate.inFlight[host] <= 0 {
+		delete(hostGate.inFlight, host)
+	}
+}
+
+// validCallbackURI reports whether uri is an absolute http(s) URI with a host.
+func validCallbackURI(uri string) (*url.URL, bool) {
+	u, err := url.Parse(uri)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" {
+		return nil, false
+	}
+	return u, true
+}
 
 type availabilityNotification struct {
 	uri  string
@@ -132,15 +193,33 @@ func collectNotifications(
 func (p *Processor) notifyAvailabilityChange(
 	changedBy string, previous, current []models.Nssf_NSSAIAvail_SupportedNssaiAvailabilityData,
 ) {
-	changed := changedAvailability(previous, current)
+	// An NF's report is only a trigger: ignore TAIs the operator has not configured.
+	var changed []models.Nssf_NSSAIAvail_AuthorizedNssaiAvailabilityData
+	for _, a := range changedAvailability(previous, current) {
+		if util.CheckSupportedTa(*a.Tai) {
+			changed = append(changed, a)
+		}
+	}
 	for _, n := range collectNotifications(changedBy, changed, time.Now()) {
+		target, ok := validCallbackURI(n.uri)
+		if !ok {
+			logger.NssaiavailLog.Warnf("Subscription %s has an unusable notification URI", n.body.SubscriptionId)
+			continue
+		}
+		host := target.Host
+		if !reserveHost(host) {
+			logger.NssaiavailLog.Warnf("Dropping NSSAI availability notification for subscription %s: "+
+				"too many deliveries to %s in flight", n.body.SubscriptionId, host)
+			continue
+		}
 		select {
 		case notifySlots <- struct{}{}:
 			go func() {
-				defer func() { <-notifySlots }()
+				defer func() { <-notifySlots; releaseHost(host) }()
 				sendNotification(n)
 			}()
 		default:
+			releaseHost(host)
 			logger.NssaiavailLog.Warnf("Dropping NSSAI availability notification for subscription %s: "+
 				"too many deliveries in flight", n.body.SubscriptionId)
 		}
@@ -148,11 +227,6 @@ func (p *Processor) notifyAvailabilityChange(
 }
 
 func sendNotification(n availabilityNotification) {
-	target, err := url.Parse(n.uri)
-	if err != nil || (target.Scheme != "http" && target.Scheme != "https") || target.Host == "" {
-		logger.NssaiavailLog.Warnf("Subscription %s has an unusable notification URI", n.body.SubscriptionId)
-		return
-	}
 	payload, err := json.Marshal(n.body)
 	if err != nil {
 		logger.NssaiavailLog.Errorf("Marshal NSSAI availability notification: %+v", err)
