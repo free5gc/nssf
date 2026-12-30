@@ -58,6 +58,17 @@ func (p *Processor) NssaiAvailabilitySubscriptionCreate(
 		problemDetails *models.ProblemDetails
 	)
 
+	if _, ok := validCallbackURI(createData.NfNssaiAvailabilityUri); !ok {
+		problemDetails = &models.ProblemDetails{
+			Title:  util.MALFORMED_REQUEST,
+			Status: http.StatusBadRequest,
+			Detail: "nfNssaiAvailabilityUri must be an absolute http or https URI",
+		}
+		c.Set(sbi.IN_PB_DETAILS_CTX_STR, problemDetails.Title)
+		util.GinProblemJson(c, problemDetails)
+		return
+	}
+
 	subscription, err := createSubscription(createData, ownerNfID)
 	if err != nil {
 		logger.NssaiavailLog.Warn(err)
