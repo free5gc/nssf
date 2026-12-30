@@ -343,6 +343,7 @@ func TestRejectUnsafeAddress(t *testing.T) {
 		"169.254.169.254:80": true,
 		"[fe80::1]:80":       true,
 		"0.0.0.0:80":         true,
+		"100.100.100.200:80": true,
 		"224.0.0.1:80":       true,
 		"not-an-address":     true,
 	} {
@@ -386,5 +387,16 @@ func TestSubscriptionCreateRejectsBadCallbackURI(t *testing.T) {
 	}
 	if len(factory.NssfConfig.Subscriptions) != 0 {
 		t.Errorf("no subscription may be stored for a bad URI")
+	}
+}
+
+func TestCapKeyIgnoresURISpelling(t *testing.T) {
+	a, _ := validCallbackURI("http://Amf.Example.:8000/cb")
+	b, _ := validCallbackURI("http://amf.example:9000/other")
+	if capKey("", a) != capKey("", b) {
+		t.Fatalf("spellings of one host must share a bucket: %q vs %q", capKey("", a), capKey("", b))
+	}
+	if capKey("amf-a", a) != capKey("amf-a", b) || capKey("amf-a", a) == capKey("amf-b", a) {
+		t.Fatal("with a known owner the bucket is the owner, not the URI")
 	}
 }

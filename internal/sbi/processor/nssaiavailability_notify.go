@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"reflect"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -51,16 +52,28 @@ var (
 // rejectUnsafeAddress runs on the resolved address of every connection, so it also covers DNS
 // rebinding. Loopback and private ranges stay allowed because NFs commonly use them; link-local
 // (which includes cloud metadata endpoints), unspecified and multicast addresses are refused.
+var cloudMetadataAddrs = map[string]bool{"100.100.100.200": true, "fd00:ec2::254": true}
+
 func rejectUnsafeAddress(_, address string, _ syscall.RawConn) error {
 	host, _, err := net.SplitHostPort(address)
 	if err != nil {
 		return err
 	}
 	ip := net.ParseIP(host)
-	if ip == nil || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified() || ip.IsMulticast() {
+	if ip == nil || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified() || ip.IsMulticast() ||
+		cloudMetadataAddrs[ip.String()] {
 		return fmt.Errorf("notification address %q is not allowed", host)
 	}
 	return nil
+}
+
+// capKey is the bucket a delivery counts against: the subscribing NF when known, so one NF
+// cannot starve another by spreading callbacks over URI spellings, else the normalized host.
+func capKey(owner string, target *url.URL) string {
+	if owner != "" {
+		return "nf:" + owner
+	}
+	return "host:" + strings.ToLower(strings.TrimSuffix(target.Hostname(), "."))
 }
 
 func reserveHost(host string) bool {
@@ -92,8 +105,9 @@ func validCallbackURI(uri string) (*url.URL, bool) {
 }
 
 type availabilityNotification struct {
-	uri  string
-	body models.Nssf_NSSAIAvail_NssfEventNotification
+	uri   string
+	owner string
+	body  models.Nssf_NSSAIAvail_NssfEventNotification
 }
 
 // changedAvailability returns the per-TAI availability of every TAI whose supported
@@ -176,7 +190,8 @@ func collectNotifications(
 		}
 		if len(covered) > 0 {
 			out = append(out, availabilityNotification{
-				uri: data.NfNssaiAvailabilityUri,
+				uri:   data.NfNssaiAvailabilityUri,
+				owner: sub.OwnerNfId,
 				body: models.Nssf_NSSAIAvail_NssfEventNotification{
 					SubscriptionId:                  sub.SubscriptionId,
 					AuthorizedNssaiAvailabilityData: covered,
@@ -206,7 +221,7 @@ func (p *Processor) notifyAvailabilityChange(
 			logger.NssaiavailLog.Warnf("Subscription %s has an unusable notification URI", n.body.SubscriptionId)
 			continue
 		}
-		host := target.Host
+		host := capKey(n.owner, target)
 		if !reserveHost(host) {
 			logger.NssaiavailLog.Warnf("Dropping NSSAI availability notification for subscription %s: "+
 				"too many deliveries to %s in flight", n.body.SubscriptionId, host)
