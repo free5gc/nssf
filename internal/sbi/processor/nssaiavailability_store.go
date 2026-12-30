@@ -62,12 +62,14 @@ func (p *Processor) NssaiAvailabilityNfInstanceDelete(c *gin.Context, nfId strin
 	factory.NssfConfig.Lock()
 	for i, amfConfig := range factory.NssfConfig.Configuration.AmfList {
 		if amfConfig.NfId == nfId {
+			removed := amfConfig.SupportedNssaiAvailabilityData
 			factory.NssfConfig.Configuration.AmfList = append(
 				factory.NssfConfig.Configuration.AmfList[:i],
 				factory.NssfConfig.Configuration.AmfList[i+1:]...)
 
 			factory.NssfConfig.Unlock()
 			c.Status(http.StatusNoContent)
+			p.notifyAvailabilityChange(nfId, removed, nil)
 			return
 		}
 	}
@@ -88,6 +90,7 @@ func (p *Processor) NssaiAvailabilityNfInstancePatch(
 ) {
 	response := &models.Nssf_NSSAIAvail_AuthorizedNssaiAvailabilityInfo{}
 	var updatedSupportedNssaiAvailabilityData []models.Nssf_NSSAIAvail_SupportedNssaiAvailabilityData
+	var previousSupportedNssaiAvailabilityData []models.Nssf_NSSAIAvail_SupportedNssaiAvailabilityData
 	var problemDetails *models.ProblemDetails
 
 	// Protect the entire read-modify-write operation.
@@ -232,6 +235,7 @@ func (p *Processor) NssaiAvailabilityNfInstancePatch(
 		}
 
 		// Commit the update before releasing the lock.
+		previousSupportedNssaiAvailabilityData = data
 		factory.NssfConfig.Configuration.AmfList[amfIdx].
 			SupportedNssaiAvailabilityData = updatedSupportedNssaiAvailabilityData
 	}()
@@ -263,6 +267,7 @@ func (p *Processor) NssaiAvailabilityNfInstancePatch(
 	}
 
 	c.JSON(http.StatusOK, response)
+	p.notifyAvailabilityChange(nfId, previousSupportedNssaiAvailabilityData, updatedSupportedNssaiAvailabilityData)
 }
 
 // NSSAIAvailability PUT method
@@ -273,6 +278,7 @@ func (p *Processor) NssaiAvailabilityNfInstanceUpdate(
 	var (
 		response = &models.Nssf_NSSAIAvail_AuthorizedNssaiAvailabilityInfo{}
 		hitAmf   bool
+		previous []models.Nssf_NSSAIAvail_SupportedNssaiAvailabilityData
 	)
 
 	if !validateSupportedNssaiAvailabilityDataList(c, nssaiAvailabilityInfo.SupportedNssaiAvailabilityData) {
@@ -288,6 +294,7 @@ func (p *Processor) NssaiAvailabilityNfInstanceUpdate(
 
 	for i, amfConfig := range factory.NssfConfig.Configuration.AmfList {
 		if amfConfig.NfId == nfId {
+			previous = amfConfig.SupportedNssaiAvailabilityData
 			factory.NssfConfig.Configuration.AmfList[i].SupportedNssaiAvailabilityData = nssaiAvailabilityInfo.
 				SupportedNssaiAvailabilityData
 
@@ -326,4 +333,5 @@ func (p *Processor) NssaiAvailabilityNfInstanceUpdate(
 	}
 
 	c.JSON(http.StatusOK, response)
+	p.notifyAvailabilityChange(nfId, previous, nssaiAvailabilityInfo.SupportedNssaiAvailabilityData)
 }
